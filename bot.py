@@ -39,20 +39,30 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 
 # --- HAQIQIY AI MIYA - GEMINI ---
-def ai_javob(savol):
+    def ai_javob(savol):
     if not GEMINI_API_KEY:
-        return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'sh, Aka! ⚠️"
-    try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={GEMINI_API_KEY}"
-        data_json = {"contents": [{"parts": [{"text": f"Sen o'zbek tilida gaplashadigan do'stona AI yordamchisan. Qisqa va qiziqarli javob ber. Savol: {savol}"}]}]}
-        r = requests.post(url, json=data_json, timeout=30)
-        res = r.json()
-        if "candidates" not in res:
-            return f"Gemini blokladi: {res}"
-        return res["candidates"][0]["content"]["parts"][0]["text"]        
-    except Exception as e:
-        print("AI xato:", e)
-        return f"AI XATO: {e}"
+        return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'yilmagan!"
+    for urinish in range(3):
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+            data_json = {"contents": [{"parts": [{"text": savol}]}]}
+            r = requests.post(url, json=data_json, timeout=30)
+            res = r.json()
+            if "candidates" not in res:
+                # Agar Google band bo'lsa, 5 sekund kutib yana urinadi
+                if res.get("error", {}).get("code") == 503:
+                    import time
+                    time.sleep(5)
+                    continue
+                return f"Gemini blokladi: {res}"
+            return res["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e:
+            print("AI xato:", e)
+            import time
+            time.sleep(5)
+            continue
+    return "Google hozir juda band, 1 daqiqadan keyin yana yozing!"
+
 # --- MAJBURIY OBUNA ---
 def check_sub(uid):
     if not data["channel"]:
