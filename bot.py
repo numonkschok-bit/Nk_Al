@@ -1,14 +1,22 @@
-import os, json
+import os, json, threading
 import telebot
-from flask import Flask, request
+from flask import Flask
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 TOKEN = os.environ.get("TOKEN")
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
-WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
+PORT = int(os.environ.get("PORT", 10000))
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
+
+# --- PORT UCHUN FLASK ---
+@app.route('/')
+def home():
+    return "Bot ishlayapti! ✅"
+
+def run_flask():
+    app.run(host="0.0.0.0", port=PORT)
 
 # --- BAZA ---
 def load_data():
@@ -90,7 +98,6 @@ def broadcast(m):
 # --- HAMMA XABARLAR ---
 @bot.message_handler(func=lambda m: True)
 def hamma(m):
-    # /admin bo'lsa - ID tekshir (environ'dan)
     if m.text == "/admin":
         if m.from_user.id == ADMIN_ID:
             kb = InlineKeyboardMarkup()
@@ -105,7 +112,6 @@ def hamma(m):
     if m.text.startswith('/kanal') or m.text.startswith('/xabar') or m.text.startswith('/start'):
         return
 
-    # AI hamma uchun - senga ham
     if not check_sub(m.from_user.id):
         bot.reply_to(m, "Avval kanalga obuna bo'l, keyin yoz! 👆")
         return
@@ -124,18 +130,11 @@ def admin_btn(c):
     elif c.data == "channel":
         bot.send_message(c.message.chat.id, "Qo'shish: /kanal @kanal_nomi\nO'chirish: /kanal off")
 
-# --- WEBHOOK ---
-@app.route('/webhook', methods=['POST'])
-def webhook():
-    update = telebot.types.Update.de_json(request.get_json())
-    bot.process_new_updates([update])
-    return "OK", 200
-
-@app.route('/')
-def home():
-    return "Ishlayapti!"
-
+# --- ISHGA TUSHIRISH: PORT + POLLING ---
 if __name__ == "__main__":
+    # Flask'ni alohida thread'da yurgizamiz - port ochiq turadi
+    threading.Thread(target=run_flask, daemon=True).start()
+    print(f"Port {PORT} da Flask ishlayapti...")
+    print("Bot polling bilan ishga tushdi...")
     bot.remove_webhook()
-    bot.set_webhook(url=f"{WEBHOOK_URL}/webhook")
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+    bot.infinity_polling(skip_pending=True)
