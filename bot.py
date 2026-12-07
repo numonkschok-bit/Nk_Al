@@ -43,7 +43,7 @@ def ai_javob(savol):
     if not GEMINI_API_KEY:
         return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'sh, Aka! ⚠️"
     try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
         data_json = {"contents": [{"parts": [{"text": f"Sen o'zbek tilida gaplashadigan do'stona AI yordamchisan. Qisqa va qiziqarli javob ber. Savol: {savol}"}]}]}
         r = requests.post(url, json=data_json, timeout=30)
         res = r.json()
