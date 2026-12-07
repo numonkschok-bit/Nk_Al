@@ -50,7 +50,7 @@ def ai_javob(savol):
         return res["candidates"][0]["content"]["parts"][0]["text"]
     except Exception as e:
         print("AI xato:", e)
-        return "BRO, AI hozir biroz charchadi, qayta yozib ko'r 😅"
+        return f"AI XATO: {e}"
 # --- MAJBURIY OBUNA ---
 def check_sub(uid):
     if not data["channel"]:
