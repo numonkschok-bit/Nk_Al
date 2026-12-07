@@ -1,4 +1,5 @@
-import os, json, threading
+import os, json, threading 
+import requests
 import telebot
 from flask import Flask
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -33,9 +34,23 @@ def save_data(d):
 data = load_data()
 
 # --- AI MIYA ---
-def ai_javob(savol):
-    return f"🤖 AI: Sen so'rading: '{savol}'\nMen senga javob beraman, Aka!"
+ 
 
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+
+# --- HAQIQIY AI MIYA - GEMINI ---
+def ai_javob(savol):
+    if not GEMINI_API_KEY:
+        return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'sh, Aka! ⚠️"
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+        data_json = {"contents": [{"parts": [{"text": f"Sen o'zbek tilida gaplashadigan do'stona AI yordamchisan. Qisqa va qiziqarli javob ber. Savol: {savol}"}]}]}
+        r = requests.post(url, json=data_json, timeout=30)
+        res = r.json()
+        return res["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as e:
+        print("AI xato:", e)
+        return "BRO, AI hozir biroz charchadi, qayta yozib ko'r 😅"
 # --- MAJBURIY OBUNA ---
 def check_sub(uid):
     if not data["channel"]:
