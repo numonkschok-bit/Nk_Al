@@ -47,9 +47,9 @@ def ai_javob(savol):
         data_json = {"contents": [{"parts": [{"text": f"Sen o'zbek tilida gaplashadigan do'stona AI yordamchisan. Qisqa va qiziqarli javob ber. Savol: {savol}"}]}]}
         r = requests.post(url, json=data_json, timeout=30)
         res = r.json()
-        if "candidates" not in data:
-    return f"Gemini blokladi: {data}"
-return data["candidates"][0]["content"]["parts"][0]["text"]        
+        if "candidates" not in res:
+            return f"Gemini blokladi: {res}"
+        return res["candidates"][0]["content"]["parts"][0]["text"]        
     except Exception as e:
         print("AI xato:", e)
         return f"AI XATO: {e}"
