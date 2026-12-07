@@ -39,7 +39,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 
 # --- HAQIQIY AI MIYA - GEMINI ---
-    def ai_javob(savol):
+def ai_javob(savol):
     if not GEMINI_API_KEY:
         return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'yilmagan!"
     for urinish in range(3):
