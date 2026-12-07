@@ -35,8 +35,8 @@ data = load_data()
 
 # --- AI MIYA ---
  
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
 # --- HAQIQIY AI MIYA - GEMINI ---
 def ai_javob(savol):
