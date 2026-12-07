@@ -43,11 +43,13 @@ def ai_javob(savol):
     if not GEMINI_API_KEY:
         return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'sh, Aka! ⚠️"
     try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
         data_json = {"contents": [{"parts": [{"text": f"Sen o'zbek tilida gaplashadigan do'stona AI yordamchisan. Qisqa va qiziqarli javob ber. Savol: {savol}"}]}]}
         r = requests.post(url, json=data_json, timeout=30)
         res = r.json()
-        return res["candidates"][0]["content"]["parts"][0]["text"]
+        if "candidates" not in data:
+    return f"Gemini blokladi: {data}"
+return data["candidates"][0]["content"]["parts"][0]["text"]        
     except Exception as e:
         print("AI xato:", e)
         return f"AI XATO: {e}"
