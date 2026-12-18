@@ -207,19 +207,31 @@ async def make_image(message: Message, state: FSMContext):
     wait = await message.answer("🎨 Rasm yasyapman... 10 soniya kut... ⏳")
     try:
         encoded = urllib.parse.quote(prompt)
-        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url) as resp:
-                if resp.status != 200:
-                    await wait.edit_text("❌ Rasm yasalmadi, yana urunib ko'r!")
-                    return
-                data = await resp.read()
+        # 2 ta manzil - bittasi ishlamasa ikkinchisi ishlaydi!
+        urls = [
+            f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true&model=flux",
+            f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=123&nologo=true",
+            f"https://gen.pollinations.ai/image/{encoded}?width=1024&height=1024&seed=42"
+        ]
+        data = None
+        for url in urls:
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                        if resp.status == 200:
+                            data = await resp.read()
+                            if len(data) > 10000: # Haqiqiy rasm kelganini tekshir
+                                break
+            except:
+                continue
+        if not data or len(data) < 10000:
+            await wait.edit_text("❌ Rasm serveri band! 1 minutdan keyin yana urunib ko'ring! ⏳")
+            return
         photo = BufferedInputFile(data, filename="image.jpg")
         await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
         await wait.delete()
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
-
 # --- VIDEO ---
 @router.message(F.text == "🎬 Video Yasash")
 async def ask_video(message: Message, state: FSMContext):
