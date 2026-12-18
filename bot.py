@@ -204,32 +204,38 @@ async def ask_image(message: Message, state: FSMContext):
 async def make_image(message: Message, state: FSMContext):
     prompt = message.text.strip()
     await state.clear()
-    wait = await message.answer("🎨 Rasm yasyapman... 10 soniya kut... ⏳")
+    wait = await message.answer("🎨 Rasm yasyapman... 15 soniya kut... ⏳")
     try:
-        encoded = urllib.parse.quote(prompt)
-        # 2 ta manzil - bittasi ishlamasa ikkinchisi ishlaydi!
-        urls = [
-            f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true&model=flux",
-            f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=123&nologo=true",
-            f"https://gen.pollinations.ai/image/{encoded}?width=1024&height=1024&seed=42"
-        ]
-        data = None
-        for url in urls:
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                        if resp.status == 200:
-                            data = await resp.read()
-                            if len(data) > 10000: # Haqiqiy rasm kelganini tekshir
-                                break
-            except:
-                continue
-        if not data or len(data) < 10000:
-            await wait.edit_text("❌ Rasm serveri band! 1 minutdan keyin yana urunib ko'ring! ⏳")
-            return
-        photo = BufferedInputFile(data, filename="image.jpg")
-        await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
-        await wait.delete()
+        import base64
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-preview-image-generation:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": f"Generate an image: {prompt}, high quality, detailed"}]}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                if resp.status != 200:
+                    txt = await resp.text()
+                    print("GEMINI IMG ERROR:", txt[:500])
+                    await wait.edit_text("❌ Rasm yasalmadi! Gemini rasm limiti tugagan bo'lishi mumkin. 1 minutdan keyin urunib ko'r!")
+                    return
+                data = await resp.json()
+                # Rasmni topish
+                img_data = None
+                try:
+                    parts = data["candidates"][0]["content"]["parts"]
+                    for p in parts:
+                        if "inlineData" in p:
+                            img_data = base64.b64decode(p["inlineData"]["data"])
+                            break
+                except Exception as e:
+                    print("PARSE ERROR:", e)
+                if not img_data:
+                    await wait.edit_text("❌ Rasm kelmadi! Boshqa prompt yozib ko'r!")
+                    return
+                photo = BufferedInputFile(img_data, filename="image.jpg")
+                await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                await wait.delete()
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
 # --- VIDEO ---
