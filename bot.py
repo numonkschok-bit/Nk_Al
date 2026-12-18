@@ -19,6 +19,7 @@ load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AGNES_API_KEY = os.getenv("AGNES_API_KEY", "")
+MAGIC_HOUR_API_KEY = os.getenv("MAGIC_HOUR_API_KEY", "")
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip().isdigit()}
 
 conn = sqlite3.connect("ai_bot.db", check_same_thread=False)
@@ -187,7 +188,7 @@ async def check_sub(call: CallbackQuery, state: FSMContext):
 
 @router.message(F.text == "ℹ️ Yordam")
 async def help_cmd(message: Message):
-    await message.answer("🖼️ <b>Rasm</b> -> Rasm Yasash ni bos -> <i>Mushuk astronavt</i>\n\n🎬 <b>Video</b> -> Video Yasash ni bos -> <i>Mushuk raqsga tushyapti</i>\n\n💬 <b>Savol</b> -> To'g'ridan-to'g'ri yoz! Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
+    await message.answer("🖼️ <b>Rasm</b> -> Rasm Yasash ni bos -> <i>A cute cat astronaut in space</i>\n\n🎬 <b>Video</b> -> Video Yasash ni bos -> <i>A cat dancing</i>\n\n💬 <b>Savol</b> -> To'g'ridan-to'g'ri yoz! Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
 
 # --- RASM ---
 @router.message(F.text == "🖼️ Rasm Yasash")
@@ -195,7 +196,7 @@ async def ask_image(message: Message, state: FSMContext):
     if is_banned(message.from_user.id): return
     if not await check_sub_or_show(message): return
     await state.set_state(GenStates.waiting_image_prompt)
-    await message.answer("🖼️ Qanaqa rasm yasay? Yozib yubor:\n\nMasalan: <i>Mushuk astronavt, kosmosda</i>", parse_mode="HTML")
+    await message.answer("🖼️ Qanaqa rasm yasay? Yozib yubor:\n\nMasalan: <i>A cute cat astronaut in space</i>", parse_mode="HTML")
 
 @router.message(GenStates.waiting_image_prompt)
 async def make_image(message: Message, state: FSMContext):
@@ -249,63 +250,50 @@ async def make_image(message: Message, state: FSMContext):
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
 
-# --- VIDEO ---
+# --- VIDEO - AGNES + MAGIC HOUR ---
 @router.message(F.text == "🎬 Video Yasash")
 async def ask_video(message: Message, state: FSMContext):
     if is_banned(message.from_user.id): return
     if not await check_sub_or_show(message): return
     await state.set_state(GenStates.waiting_video_prompt)
-    await message.answer("🎬 Qanaqa video yasay? Yozib yubor:\n\nMasalan: <i>Mushuk raqsga tushyapti</i>", parse_mode="HTML")
+    await message.answer("🎬 Qanaqa video yasay? Yozib yubor:\n\nMasalan: <i>A cat dancing</i>", parse_mode="HTML")
 
 @router.message(GenStates.waiting_video_prompt)
 async def make_video(message: Message, state: FSMContext):
     prompt = message.text.strip()
     await state.clear()
     wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳")
-
     async def safe_edit(text):
         try:
             await wait.edit_text(text)
         except:
             pass
-
     try:
-        headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
-        video_id = None
-        video_model = None
+        video_url = None
         async with aiohttp.ClientSession() as session:
+            # 1-URUNISH: AGNES
+            headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
+            video_id = None
+            video_model = None
             for model in ["agnes-video-2.5-flash", "agnes-video-v2.0"]:
-                for urunish in range(3):
-                    async with session.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json={"model": model, "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                        data = await resp.json()
-                        print(f"VIDEO {model}:", data, flush=True)
-                        if isinstance(data, dict):
-                            if data.get("code") == "video_queue_full":
-                                await safe_edit(f"⏳ {model} da navbat to'la... {urunish+1}/3 urunish... boshqa modelni urunaman... ⏳")
-                                await asyncio.sleep(20)
-                                continue
-                            video_id = data.get("video_id") or data.get("id") or data.get("task_id")
-                            d = data.get("data")
-                            if not video_id and isinstance(d, dict):
-                                video_id = d.get("video_id") or d.get("id")
-                            if video_id:
-                                video_model = model
-                                break
-                    if video_id:
-                        break
+                async with session.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json={"model": model, "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    data = await resp.json()
+                    print(f"VIDEO {model}:", data, flush=True)
+                    if isinstance(data, dict) and data.get("code") != "video_queue_full":
+                        video_id = data.get("video_id") or data.get("id") or data.get("task_id")
+                        d = data.get("data")
+                        if not video_id and isinstance(d, dict):
+                            video_id = d.get("video_id") or d.get("id")
+                        if video_id:
+                            video_model = model
+                            break
                 if video_id:
                     break
-            if not video_id:
-                await safe_edit("⏳ Ikkala modelda ham navbat to'la! 10 minutdan keyin yana urun!")
-                return
-            video_url = None
-            for i in range(30):
-                await asyncio.sleep(5)
-                async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name={video_model}", headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
-                    d2 = await r2.json()
-                    status = None
-                    vurl = None
-                    if isinstance(d2, dict):
+            if video_id:
+                for i in range(30):
+                    await asyncio.sleep(5)
+                    async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name={video_model}", headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
+                        d2 = await r2.json()
                         status = d2.get("status")
                         vurl = d2.get("video_url") or d2.get("url")
                         dd = d2.get("data")
@@ -314,31 +302,47 @@ async def make_video(message: Message, state: FSMContext):
                                 status = dd.get("status")
                             if not vurl:
                                 vurl = dd.get("video_url") or dd.get("url")
-                    if status in ("completed", "success", "succeeded"):
-                        if vurl:
+                        if status in ("completed", "success", "succeeded") and vurl:
                             video_url = vurl
                             break
-                    if status in ("failed", "error"):
-                        await safe_edit("❌ Video yasalmadi! Boshqa prompt yoz!")
-                        return
+                        if status in ("failed", "error"):
+                            break
+            # 2-URUNISH: MAGIC HOUR
+            if not video_url and MAGIC_HOUR_API_KEY:
+                await safe_edit("⏳ Agnes to'la! Magic Hour dan urunaman... ⏳")
+                mh_headers = {"Authorization": f"Bearer {MAGIC_HOUR_API_KEY}", "Content-Type": "application/json"}
+                async with session.post("https://api.magichour.ai/v1/text-to-video", headers=mh_headers, json={"end_seconds": 5, "style": {"prompt": prompt}, "aspect_ratio": "16:9", "model": "ltx-2.5", "resolution": "480p", "name": "Telegram Video"}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    mh_data = await resp.json()
+                    print("MAGIC HOUR:", mh_data, flush=True)
+                    proj_id = mh_data.get("id")
+                    if proj_id:
+                        for i in range(30):
+                            await asyncio.sleep(10)
+                            async with session.get(f"https://api.magichour.ai/v1/video-projects/{proj_id}", headers=mh_headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
+                                d2 = await r2.json()
+                                print("MH STATUS:", d2.get("status"), flush=True)
+                                if d2.get("status") == "complete":
+                                    dl = d2.get("downloads") or []
+                                    if dl:
+                                        video_url = dl[0].get("url") if isinstance(dl[0], dict) else dl[0]
+                                        break
+                                if d2.get("status") in ("error", "failed"):
+                                    break
             if not video_url:
-                await safe_edit("⏳ Video hali tayyor emas! 1 minutdan keyin yana urun!")
+                await safe_edit("⏳ Hozir navbat to'la! 10 minutdan keyin yana urun!")
                 return
             async with session.get(video_url, timeout=aiohttp.ClientTimeout(total=60)) as r3:
                 vdata = await r3.read()
-                await message.answer_video(BufferedInputFile(vdata, filename="video.mp4"), caption=f"🎬 <b>Tayyor! ({video_model})</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                await message.answer_video(BufferedInputFile(vdata, filename="video.mp4"), caption=f"🎬 <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
                 await wait.delete()
     except Exception as e:
         await safe_edit(f"❌ Xato: {e}")
 
 # --- SAVOL - HAMMA YOZGAN NARSA SAVOL! ---
-# Bu handler eng oxirida turishi kerak!
 @router.message(F.text)
 async def answer_any_text(message: Message, state: FSMContext):
-    # Knopkalarni savol deb o'ylamasin!
     if message.text in ["🖼️ Rasm Yasash", "🎬 Video Yasash", "ℹ️ Yordam", "🛠 Admin panel"]:
         return
-    # Admin state da bo'lsa - tegma!
     current = await state.get_state()
     if current is not None:
         return
