@@ -1,167 +1,421 @@
-import os, json, threading 
-import requests
-import telebot
-from flask import Flask
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+import asyncio
+import logging
+import os
+import sqlite3
+import json
+import urllib.parse
+import aiohttp
+from aiohttp import web
 
-TOKEN = os.environ.get("TOKEN")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
-PORT = int(os.environ.get("PORT", 10000))
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery
+from dotenv import load_dotenv
+load_dotenv()
 
-bot = telebot.TeleBot(TOKEN)
-app = Flask(__name__)
-
-# --- PORT UCHUN FLASK ---
-@app.route('/')
-def home():
-    return "Bot ishlayapti! ✅"
-
-def run_flask():
-    app.run(host="0.0.0.0", port=PORT)
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip().isdigit()}
 
 # --- BAZA ---
-def load_data():
+conn = sqlite3.connect("ai_bot.db", check_same_thread=False)
+cursor = conn.cursor()
+cursor.execute("""CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, banned INTEGER DEFAULT 0)""")
+cursor.execute("""CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)""")
+conn.commit()
+
+def get_setting(key, default=""):
+    cursor.execute("SELECT value FROM settings WHERE key=?", (key,))
+    r = cursor.fetchone()
+    return r[0] if r else default
+
+def set_setting(key, value):
+    cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, value))
+    conn.commit()
+
+if not get_setting("force_sub"):
+    set_setting("force_sub", "1")
+if not get_setting("channels"):
+    set_setting("channels", "[]")
+
+def get_channels():
     try:
-        with open("data.json", "r") as f:
-            return json.load(f)
+        return json.loads(get_setting("channels", "[]"))
     except:
-        return {"users": [], "channel": ""}
+        return []
 
-def save_data(d):
-    with open("data.json", "w") as f:
-        json.dump(d, f)
+def set_channels(ch):
+    set_setting("channels", json.dumps(ch))
 
-data = load_data()
+def ensure_user(user_id, username, full_name):
+    cursor.execute("SELECT user_id FROM users WHERE user_id=?", (user_id,))
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO users (user_id, username, full_name) VALUES (?,?,?)", (user_id, username, full_name))
+        conn.commit()
 
-# --- AI MIYA ---
- 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+def is_banned(user_id):
+    cursor.execute("SELECT banned FROM users WHERE user_id=?", (user_id,))
+    r = cursor.fetchone()
+    return r and r[0]==1
 
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+router = Router()
+dp.include_router(router)
 
-# --- HAQIQIY AI MIYA - GEMINI ---
-def ai_javob(savol):
-    if not GEMINI_API_KEY:
-        return "AI kalit topilmadi! Render'ga GEMINI_API_KEY qo'yilmagan!"
-    for urinish in range(3):
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
-            data_json = {"contents": [{"parts": [{"text": savol}]}]}
-            r = requests.post(url, json=data_json, timeout=30)
-            res = r.json()
-            if "candidates" not in res:
-                # Agar Google band bo'lsa, 5 sekund kutib yana urinadi
-                if res.get("error", {}).get("code") == 503:
-                    import time
-                    time.sleep(5)
-                    continue
-                return f"Gemini blokladi: {res}"
-            return res["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception as e:
-            print("AI xato:", e)
-            import time
-            time.sleep(5)
-            continue
-    return "Google hozir juda band, 1 daqiqadan keyin yana yozing!"
+class GenStates(StatesGroup):
+    waiting_image_prompt = State()
+    waiting_video_prompt = State()
+    waiting_question = State()
 
-# --- MAJBURIY OBUNA ---
-def check_sub(uid):
-    if not data["channel"]:
+class AdminStates(StatesGroup):
+    broadcast_text = State()
+    ban_id = State()
+    unban_id = State()
+    add_channel = State()
+
+def main_menu(is_admin=False):
+    rows = [
+        [KeyboardButton(text="🖼️ Rasm Yasash"), KeyboardButton(text="🎬 Video Yasash")],
+        [KeyboardButton(text="💬 Savol Berish"), KeyboardButton(text="ℹ️ Yordam")]
+    ]
+    if is_admin:
+        rows.append([KeyboardButton(text="🛠 Admin panel")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+def admin_kb():
+    channels = get_channels()
+    force = "✅ Yoqilgan" if get_setting("force_sub")=="1" else "❌ O'chirilgan"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"📢 Majburiy obuna: {force}", callback_data="toggle_force")],
+        [InlineKeyboardButton(text=f"➕ Kanal qo'shish ({len(channels)}/10)", callback_data="add_channel")],
+        [InlineKeyboardButton(text="❌ Kanal o'chirish", callback_data="del_channel")],
+        [InlineKeyboardButton(text="📊 Statistika", callback_data="admin_stats")],
+        [InlineKeyboardButton(text="📣 Hammaga xabar", callback_data="admin_broadcast")],
+        [InlineKeyboardButton(text="⛔ Ban", callback_data="admin_ban")],
+        [InlineKeyboardButton(text="✅ Unban", callback_data="admin_unban")],
+    ])
+
+def admin_text():
+    channels = get_channels()
+    force = "✅ Yoqilgan" if get_setting("force_sub")=="1" else "❌ O'chirilgan"
+    text = f"🛠 <b>Admin Panel</b>\n\n📢 Obuna: {force}\n📢 Kanallar: {len(channels)}/10 ta\n\n"
+    for i, ch in enumerate(channels, 1):
+        text += f"{i}. {ch['username']}\n"
+    cursor.execute("SELECT COUNT(*) FROM users")
+    total = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM users WHERE banned=1")
+    banned = cursor.fetchone()[0]
+    text += f"\n👥 Userlar: {total}\n⛔ Ban: {banned}"
+    return text
+
+# --- OBUNA TEKSHIRISH ---
+async def is_subscribed(user_id: int):
+    if get_setting("force_sub") == "0":
         return True
-    try:
-        m = bot.get_chat_member(data["channel"], uid)
-        return m.status in ["member", "administrator", "creator"]
-    except:
-        return False
+    channels = get_channels()
+    if not channels:
+        return True
+    for ch in channels:
+        try:
+            member = await bot.get_chat_member(ch["id"], user_id)
+            if member.status not in ["member", "administrator", "creator"]:
+                return False
+        except:
+            return False
+    return True
+
+async def get_not_subscribed(user_id: int):
+    not_sub = []
+    for ch in get_channels():
+        try:
+            member = await bot.get_chat_member(ch["id"], user_id)
+            if member.status not in ["member", "administrator", "creator"]:
+                not_sub.append(ch)
+        except:
+            not_sub.append(ch)
+    return not_sub
+
+async def check_sub_or_show(message: Message):
+    if await is_subscribed(message.from_user.id):
+        return True
+    not_sub = await get_not_subscribed(message.from_user.id)
+    buttons = []
+    for ch in not_sub:
+        buttons.append([InlineKeyboardButton(text=f"📢 {ch['username']}", url=f"https://t.me/{ch['username'].replace('@','')}")])
+    buttons.append([InlineKeyboardButton(text="✅ Tekshirish", callback_data="check_sub")])
+    kb = InlineKeyboardMarkup(inline_keyboard=buttons)
+    await message.answer(f"⛔ <b>Botdan foydalanish uchun {len(not_sub)} ta kanalga obuna bo'ling!</b>\n\n1. Hammasiga obuna bo'ling\n2. ✅ Tekshirish ni bosing", parse_mode="HTML", reply_markup=kb)
+    return False
+
+# --- GEMINI ---
+async def ask_gemini(question: str):
+    if not GEMINI_API_KEY:
+        return "❌ GEMINI_API_KEY qo'yilmagan!"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
+    payload = {"contents": [{"parts": [{"text": f"Sen foydali yordamchisan. O'zbek tilida, qisqa va tushunarli javob ber. Savol: {question}"}]}]}
+    async with aiohttp.ClientSession() as session:
+        async with session.post(url, json=payload) as resp:
+            if resp.status != 200:
+                if resp.status == 429:
+                    return "⏳ Limit tugadi! Kuniga 500 ta savol. Ertaga soat 10:00 da yangilanadi!"
+                return f"❌ Xato: {resp.status}. Keyinroq urunib ko'r!"
+            data = await resp.json()
+            try:
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            except:
+                return "❌ Javob olinmadi, qayta urunib ko'r!"
 
 # --- START ---
-@bot.message_handler(commands=['start'])
-def start(m):
-    uid = m.from_user.id
-    if uid not in data["users"]:
-        data["users"].append(uid)
-        save_data(data)
-
-    if not check_sub(uid):
-        kb = InlineKeyboardMarkup()
-        kb.add(InlineKeyboardButton("📢 Kanalga obuna bo'lish", url=f"https://t.me/{data['channel'].replace('@','')}"))
-        kb.add(InlineKeyboardButton("✅ Tekshirish", callback_data="check"))
-        bot.send_message(m.chat.id, "Botni ishlatish uchun avval kanalga obuna bo'l, Aka! 👇", reply_markup=kb)
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+    user_id = message.from_user.id
+    if is_banned(user_id):
+        await message.answer("⛔ Siz bloklangansiz.")
         return
-    bot.send_message(m.chat.id, "Salom! 👋 Menga luboy savol ber, men AI man 🤖")
+    ensure_user(user_id, message.from_user.username, message.from_user.full_name)
+    if not await check_sub_or_show(message):
+        return
+    await message.answer(f"<b>Salom, {message.from_user.full_name}! 👋</b>\n\n🖼️ <b>Rasm Yasash</b> - yozganingga qarab rasm yasayman\n🎬 <b>Video Yasash</b> - 5 sekundlik video\n💬 <b>Savol Berish</b> - Gemini bilan javob beraman\n\nQaysisini tanlaysan?", parse_mode="HTML", reply_markup=main_menu(user_id in ADMIN_IDS))
 
-@bot.callback_query_handler(func=lambda c: c.data == "check")
-def check_btn(c):
-    if check_sub(c.from_user.id):
-        bot.send_message(c.message.chat.id, "Rahmat! Endi yozaver ✅")
+@router.callback_query(F.data == "check_sub")
+async def check_sub(call: CallbackQuery, state: FSMContext):
+    if await is_subscribed(call.from_user.id):
+        await call.message.edit_text("✅ Obuna tasdiqlandi! Endi /start ni bosing!")
     else:
-        bot.answer_callback_query(c.id, "Hali obuna bo'lmading! ❌")
+        await call.answer("❌ Hali ham obuna bo'lmadingiz! Hammasiga obuna bo'ling!", show_alert=True)
 
-# --- ADMIN KOMANDALARI ---
-@bot.message_handler(commands=['kanal'])
-def set_channel(m):
-    if m.from_user.id != ADMIN_ID:
-        return
-    arg = m.text.replace('/kanal', '').strip()
-    data["channel"] = "" if arg == "off" else arg
-    save_data(data)
-    bot.reply_to(m, f"Bo'ldi ✅ Kanal: {arg if arg else 'O‘chirildi'}")
+@router.message(F.text == "ℹ️ Yordam")
+async def help_cmd(message: Message):
+    await message.answer("🖼️ <b>Rasm</b> -> Masalan: <i>Mushuk astronavt</i>\n\n🎬 <b>Video</b> -> Masalan: <i>Mushuk raqsga tushyapti</i>\n\n💬 <b>Savol</b> -> Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
 
-@bot.message_handler(commands=['xabar'])
-def broadcast(m):
-    if m.from_user.id != ADMIN_ID:
+# --- RASM ---
+@router.message(F.text == "🖼️ Rasm Yasash")
+async def ask_image(message: Message, state: FSMContext):
+    if is_banned(message.from_user.id): return
+    if not await check_sub_or_show(message): return
+    await state.set_state(GenStates.waiting_image_prompt)
+    await message.answer("🖼️ Qanaqa rasm yasay? Yozib yubor:\n\nMasalan: <i>Mushuk astronavt, kosmosda</i>", parse_mode="HTML")
+
+@router.message(GenStates.waiting_image_prompt)
+async def make_image(message: Message, state: FSMContext):
+    prompt = message.text.strip()
+    await state.clear()
+    wait = await message.answer("🎨 Rasm yasyapman... 10 soniya kut... ⏳")
+    try:
+        encoded = urllib.parse.quote(prompt)
+        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    await wait.edit_text("❌ Rasm yasalmadi, yana urunib ko'r!")
+                    return
+                data = await resp.read()
+        photo = BufferedInputFile(data, filename="image.jpg")
+        await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+        await wait.delete()
+    except Exception as e:
+        await wait.edit_text(f"❌ Xato: {e}")
+
+# --- VIDEO ---
+@router.message(F.text == "🎬 Video Yasash")
+async def ask_video(message: Message, state: FSMContext):
+    if is_banned(message.from_user.id): return
+    if not await check_sub_or_show(message): return
+    await state.set_state(GenStates.waiting_video_prompt)
+    await message.answer("🎬 Qanaqa video yasay? Yozib yubor:\n\nMasalan: <i>Mushuk raqsga tushyapti</i>", parse_mode="HTML")
+
+@router.message(GenStates.waiting_video_prompt)
+async def make_video(message: Message, state: FSMContext):
+    prompt = message.text.strip()
+    await state.clear()
+    wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳")
+    try:
+        encoded = urllib.parse.quote(prompt)
+        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as resp:
+                data = await resp.read()
+        photo = BufferedInputFile(data, filename="video_preview.jpg")
+        await message.answer_photo(photo, caption=f"🎬 <b>Video oldidan rasm tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+        await wait.delete()
+    except Exception as e:
+        await wait.edit_text(f"❌ Xato: {e}")
+
+# --- SAVOL ---
+@router.message(F.text == "💬 Savol Berish")
+async def ask_question(message: Message, state: FSMContext):
+    if is_banned(message.from_user.id): return
+    if not await check_sub_or_show(message): return
+    await state.set_state(GenStates.waiting_question)
+    await message.answer("💬 Savolingni yozib yubor:\n\nMasalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
+
+@router.message(GenStates.waiting_question)
+async def answer_question(message: Message, state: FSMContext):
+    question = message.text.strip()
+    await state.clear()
+    wait = await message.answer("🤔 O'ylayapman... ⏳")
+    answer = await ask_gemini(question)
+    await wait.edit_text(f"💬 <b>Savol:</b> {question}\n\n✅ <b>Javob:</b>\n{answer}", parse_mode="HTML")
+
+# --- ADMIN PANEL ---
+@router.message(F.text == "🛠 Admin panel")
+async def admin_panel(message: Message):
+    if message.from_user.id not in ADMIN_IDS: return
+    await message.answer(admin_text(), parse_mode="HTML", reply_markup=admin_kb())
+
+@router.callback_query(F.data == "toggle_force")
+async def toggle_force(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS: return
+    new = "0" if get_setting("force_sub")=="1" else "1"
+    set_setting("force_sub", new)
+    await call.answer("O'zgartirildi!")
+    await call.message.edit_text(admin_text(), parse_mode="HTML", reply_markup=admin_kb())
+
+@router.callback_query(F.data == "add_channel")
+async def ask_add_channel(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS: return
+    channels = get_channels()
+    if len(channels) >= 10:
+        await call.answer("❌ 10 ta kanal to'ldi!", show_alert=True)
         return
-    text = m.text.replace('/xabar', '').strip()
-    if not text:
+    await state.set_state(AdminStates.add_channel)
+    await call.message.answer(f"➕ Yangi kanal username ni yozing ({len(channels)+1}/10):\n\nMasalan: @Kanalim\n\n⚠️ Bot kanalga admin bo'lishi shart!")
+    await call.answer()
+
+@router.message(AdminStates.add_channel)
+async def save_new_channel(message: Message, state: FSMContext):
+    ch_username = message.text.strip()
+    if not ch_username.startswith("@"):
+        ch_username = "@" + ch_username
+    try:
+        chat = await bot.get_chat(ch_username)
+        channels = get_channels()
+        for c in channels:
+            if c["username"] == ch_username:
+                await message.answer("❌ Bu kanal allaqachon bor!")
+                await state.clear()
+                return
+        channels.append({"username": ch_username, "id": chat.id})
+        set_channels(channels)
+        await message.answer(f"✅ Qo'shildi: {ch_username}\n\nJami: {len(channels)}/10 ta", reply_markup=main_menu(True))
+    except:
+        await message.answer("❌ Kanal topilmadi! Bot kanalga adminmi? Username to'g'rimi?")
+    await state.clear()
+
+@router.callback_query(F.data == "del_channel")
+async def ask_del_channel(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS: return
+    channels = get_channels()
+    if not channels:
+        await call.answer("❌ Kanal yo'q!", show_alert=True)
         return
-    count = 0
-    for uid in data["users"]:
+    buttons = []
+    for i, ch in enumerate(channels):
+        buttons.append([InlineKeyboardButton(text=f"❌ {ch['username']}", callback_data=f"del_ch_{i}")])
+    buttons.append([InlineKeyboardButton(text="🔙 Orqaga", callback_data="back_admin")])
+    await call.message.edit_text("❌ Qaysi kanalni o'chirasiz?", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+@router.callback_query(F.data.startswith("del_ch_"))
+async def do_del_channel(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS: return
+    idx = int(call.data.split("_")[-1])
+    channels = get_channels()
+    removed = channels.pop(idx)
+    set_channels(channels)
+    await call.answer(f"O'chirildi: {removed['username']}", show_alert=True)
+    await call.message.edit_text(admin_text(), parse_mode="HTML", reply_markup=admin_kb())
+
+@router.callback_query(F.data == "back_admin")
+async def back_admin(call: CallbackQuery):
+    await call.message.edit_text(admin_text(), parse_mode="HTML", reply_markup=admin_kb())
+
+@router.callback_query(F.data == "admin_stats")
+async def admin_stats(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS: return
+    cursor.execute("SELECT COUNT(*) FROM users")
+    total = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM users WHERE banned=1")
+    banned = cursor.fetchone()[0]
+    await call.message.edit_text(f"📊 <b>Statistika</b>\n\n👥 Jami userlar: {total}\n⛔ Ban qilingan: {banned}\n✅ Faol: {total-banned}\n\n📢 Kanallar: {len(get_channels())}/10", parse_mode="HTML", reply_markup=admin_kb())
+    await call.answer()
+
+@router.callback_query(F.data == "admin_broadcast")
+async def ask_broadcast(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS: return
+    await state.set_state(AdminStates.broadcast_text)
+    await call.message.answer("📣 Hammaga yuboriladigan xabarni yozing:")
+    await call.answer()
+
+@router.message(AdminStates.broadcast_text)
+async def do_broadcast(message: Message, state: FSMContext):
+    text = message.text
+    await state.clear()
+    cursor.execute("SELECT user_id FROM users WHERE banned=0")
+    users = cursor.fetchall()
+    wait = await message.answer(f"📣 {len(users)} ta userga yuborilmoqda...")
+    sent = 0
+    failed = 0
+    for (uid,) in users:
         try:
-            bot.send_message(uid, text)
-            count += 1
+            await bot.send_message(uid, f"📣 <b>Xabar:</b>\n\n{text}", parse_mode="HTML")
+            sent += 1
+            await asyncio.sleep(0.05)
         except:
-            pass
-    bot.reply_to(m, f"✅ {count} ta odamga yuborildi!")
+            failed += 1
+    await wait.edit_text(f"✅ Yuborildi: {sent}\n❌ Xato: {failed}")
 
-# --- HAMMA XABARLAR ---
-@bot.message_handler(func=lambda m: True)
-def hamma(m):
-    if m.text == "/admin":
-        if m.from_user.id == ADMIN_ID:
-            kb = InlineKeyboardMarkup()
-            kb.add(InlineKeyboardButton("👥 Qancha odam bor", callback_data="stat"))
-            kb.add(InlineKeyboardButton("📢 Hammaga xabar", callback_data="send"))
-            kb.add(InlineKeyboardButton("🔒 Majburiy obuna", callback_data="channel"))
-            bot.send_message(m.chat.id, "👑 ADMIN PANEL, BOSS!", reply_markup=kb)
-        else:
-            bot.reply_to(m, "Sen admin emassan 😅")
-        return
+@router.callback_query(F.data == "admin_ban")
+async def ask_ban(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS: return
+    await state.set_state(AdminStates.ban_id)
+    await call.message.answer("⛔ Ban qilinadigan user ID ni yozing:")
+    await call.answer()
 
-    if m.text.startswith('/kanal') or m.text.startswith('/xabar') or m.text.startswith('/start'):
-        return
+@router.message(AdminStates.ban_id)
+async def do_ban(message: Message, state: FSMContext):
+    try:
+        uid = int(message.text.strip())
+        cursor.execute("UPDATE users SET banned=1 WHERE user_id=?", (uid,))
+        conn.commit()
+        await message.answer(f"⛔ User {uid} ban qilindi!")
+    except:
+        await message.answer("❌ ID xato! Raqam yozing!")
+    await state.clear()
 
-    if not check_sub(m.from_user.id):
-        bot.reply_to(m, "Avval kanalga obuna bo'l, keyin yoz! 👆")
-        return
+@router.callback_query(F.data == "admin_unban")
+async def ask_unban(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS: return
+    await state.set_state(AdminStates.unban_id)
+    await call.message.answer("✅ Unban qilinadigan user ID ni yozing:")
+    await call.answer()
 
-    bot.reply_to(m, ai_javob(m.text))
+@router.message(AdminStates.unban_id)
+async def do_unban(message: Message, state: FSMContext):
+    try:
+        uid = int(message.text.strip())
+        cursor.execute("UPDATE users SET banned=0 WHERE user_id=?", (uid,))
+        conn.commit()
+        await message.answer(f"✅ User {uid} unban qilindi!")
+    except:
+        await message.answer("❌ ID xato!")
+    await state.clear()
 
-# --- ADMIN PANEL KNOPKALARI ---
-@bot.callback_query_handler(func=lambda c: c.data in ["stat", "send", "channel"])
-def admin_btn(c):
-    if c.from_user.id != ADMIN_ID:
-        return
-    if c.data == "stat":
-        bot.send_message(c.message.chat.id, f"📊 STATISTIKA:\n\n👥 Jami odamlar: {len(data['users'])}\n📢 Majburiy kanal: {data['channel'] or 'Yo‘q'}")
-    elif c.data == "send":
-        bot.send_message(c.message.chat.id, "Hammaga yuborish uchun yoz:\n/xabar Salom hammaga!")
-    elif c.data == "channel":
-        bot.send_message(c.message.chat.id, "Qo'shish: /kanal @kanal_nomi\nO'chirish: /kanal off")
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    async def handle(request):
+        return web.Response(text="Bot ishlayapti!")
+    app = web.Application()
+    app.router.add_get("/", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    await dp.start_polling(bot)
 
-# --- ISHGA TUSHIRISH: PORT + POLLING ---
 if __name__ == "__main__":
-    # Flask'ni alohida thread'da yurgizamiz - port ochiq turadi
-    threading.Thread(target=run_flask, daemon=True).start()
-    print(f"Port {PORT} da Flask ishlayapti...")
-    print("Bot polling bilan ishga tushdi...")
-    bot.remove_webhook()
-    bot.infinity_polling(skip_pending=True)
+    asyncio.run(main())
