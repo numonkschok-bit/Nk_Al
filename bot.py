@@ -204,23 +204,22 @@ async def ask_image(message: Message, state: FSMContext):
 async def make_image(message: Message, state: FSMContext):
     prompt = message.text.strip()
     await state.clear()
-    wait = await message.answer("🎨 Rasm yasyapman... 15 soniya kut... ⏳")
+    wait = await message.answer("🎨 Rasm yasyapman... ⏳")
     try:
         import base64
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-preview-image-generation:generateContent?key={GEMINI_API_KEY}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key={GEMINI_API_KEY}"
         payload = {
-            "contents": [{"parts": [{"text": f"Generate an image: {prompt}, high quality, detailed"}]}],
-            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}
+            "contents": [{"parts": [{"text": f"Generate an image: {prompt}, high quality"}]}],
+            "generationConfig": {"responseModalities": ["IMAGE"]}
         }
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                txt = await resp.text()
                 if resp.status != 200:
-                    txt = await resp.text()
-                    print("GEMINI IMG ERROR:", txt[:500])
-                    await wait.edit_text("❌ Rasm yasalmadi! Gemini rasm limiti tugagan bo'lishi mumkin. 1 minutdan keyin urunib ko'r!")
+                    print("GEMINI IMG ERROR:", txt[:1000])
+                    await wait.edit_text(f"❌ Xato kodi: {resp.status}\n\nRender Logs ni menga tashla - nima yozilganini ko'ray!")
                     return
                 data = await resp.json()
-                # Rasmni topish
                 img_data = None
                 try:
                     parts = data["candidates"][0]["content"]["parts"]
@@ -229,9 +228,9 @@ async def make_image(message: Message, state: FSMContext):
                             img_data = base64.b64decode(p["inlineData"]["data"])
                             break
                 except Exception as e:
-                    print("PARSE ERROR:", e)
+                    print("PARSE:", e)
                 if not img_data:
-                    await wait.edit_text("❌ Rasm kelmadi! Boshqa prompt yozib ko'r!")
+                    await wait.edit_text("❌ Rasm kelmadi! Boshqa prompt yoz!")
                     return
                 photo = BufferedInputFile(img_data, filename="image.jpg")
                 await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
