@@ -257,7 +257,7 @@ async def make_video(message: Message, state: FSMContext):
             # 1. Video so'rash
             async with session.post("https://apihub.agnes-ai.com/v1/videos",
                 headers=headers,
-                json={"model": "agnes-video-2.5-flash", "prompt": prompt, "size": "720P"},
+                json={"model": "agnes-video-2.5-flash", "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}                    
                 timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 data = await resp.json()
                 video_id = data.get("id") or data.get("video_id") or data.get("data", {}).get("id")
