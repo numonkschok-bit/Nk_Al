@@ -17,6 +17,7 @@ load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+AGNES_API_KEY = os.getenv("AGNES_API_KEY", "")
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip().isdigit()}
 
 # --- BAZA ---
@@ -192,7 +193,7 @@ async def check_sub(call: CallbackQuery, state: FSMContext):
 async def help_cmd(message: Message):
     await message.answer("🖼️ <b>Rasm</b> -> Masalan: <i>Mushuk astronavt</i>\n\n🎬 <b>Video</b> -> Masalan: <i>Mushuk raqsga tushyapti</i>\n\n💬 <b>Savol</b> -> Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
 
-# --- RASM ---
+# --- RASM (AGNES) ---
 @router.message(F.text == "🖼️ Rasm Yasash")
 async def ask_image(message: Message, state: FSMContext):
     if is_banned(message.from_user.id): return
@@ -206,38 +207,35 @@ async def make_image(message: Message, state: FSMContext):
     await state.clear()
     wait = await message.answer("🎨 Rasm yasyapman... ⏳")
     try:
-        import base64
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key={GEMINI_API_KEY}"
-        payload = {
-            "contents": [{"parts": [{"text": f"Generate an image: {prompt}, high quality"}]}],
-            "generationConfig": {"responseModalities": ["IMAGE"]}
-        }
+        if not AGNES_API_KEY:
+            await wait.edit_text("❌ AGNES_API_KEY qo'yilmagan! Render ga qo'sh!")
+            return
+        headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                txt = await resp.text()
-                if resp.status != 200:
-                    print("GEMINI IMG ERROR:", txt[:1000])
-                    await wait.edit_text(f"❌ Xato kodi: {resp.status}\n\nRender Logs ni menga tashla - nima yozilganini ko'ray!")
-                    return
+            async with session.post("https://apihub.agnes-ai.com/v1/images/generations", headers=headers, json={"model": "cogview-3-flash", "prompt": prompt, "size": "1024x1024"}, timeout=aiohttp.ClientTimeout(total=60)) as resp:
                 data = await resp.json()
-                img_data = None
-                try:
-                    parts = data["candidates"][0]["content"]["parts"]
-                    for p in parts:
-                        if "inlineData" in p:
-                            img_data = base64.b64decode(p["inlineData"]["data"])
-                            break
-                except Exception as e:
-                    print("PARSE:", e)
-                if not img_data:
-                    await wait.edit_text("❌ Rasm kelmadi! Boshqa prompt yoz!")
+                print("AGNES IMG:", data)
+                img_url = None
+                if isinstance(data, dict):
+                    d = data.get("data")
+                    if isinstance(d, list) and len(d) > 0:
+                        img_url = d[0].get("url")
+                    elif isinstance(d, dict):
+                        img_url = d.get("url")
+                    if not img_url:
+                        img_url = data.get("url")
+                if not img_url:
+                    await wait.edit_text("❌ Rasm kelmadi! Qayta urunib ko'r!")
                     return
+            async with session.get(img_url, timeout=aiohttp.ClientTimeout(total=60)) as r2:
+                img_data = await r2.read()
                 photo = BufferedInputFile(img_data, filename="image.jpg")
                 await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
                 await wait.delete()
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
-# --- VIDEO ---
+
+# --- VIDEO (AGNES) ---
 @router.message(F.text == "🎬 Video Yasash")
 async def ask_video(message: Message, state: FSMContext):
     if is_banned(message.from_user.id): return
@@ -251,27 +249,42 @@ async def make_video(message: Message, state: FSMContext):
     await state.clear()
     wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳\n\nAgnes - 720P sifatda yasaydi!")
     try:
-        KEY = os.getenv("AGNES_API_KEY", "")
-        headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
+        if not AGNES_API_KEY:
+            await wait.edit_text("❌ AGNES_API_KEY qo'yilmagan! Render ga qo'sh!")
+            return
+        headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
         async with aiohttp.ClientSession() as session:
-            # 1. Video so'rash
             async with session.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json={"model": "agnes-video-2.5-flash", "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 data = await resp.json()
-                video_id = data.get("id") or data.get("video_id") or data.get("data", {}).get("id")
+                print("AGNES VIDEO CREATE:", data)
+                video_id = None
+                if isinstance(data, dict):
+                    video_id = data.get("video_id") or data.get("id") or data.get("task_id")
+                    d = data.get("data")
+                    if not video_id and isinstance(d, dict):
+                        video_id = d.get("video_id") or d.get("id")
                 if not video_id:
                     await wait.edit_text(f"❌ Xato: {str(data)[:500]}")
                     return
-            # 2. Tayyor bo'lguncha kutish
             video_url = None
             for i in range(30):
                 await asyncio.sleep(5)
-                async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name=agnes-video-2.5-flash",
-                    headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
+                async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name=agnes-video-2.5-flash", headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
                     d2 = await r2.json()
-                    status = d2.get("status") or d2.get("data", {}).get("status")
+                    status = None
+                    vurl = None
+                    if isinstance(d2, dict):
+                        status = d2.get("status")
+                        vurl = d2.get("video_url") or d2.get("url")
+                        dd = d2.get("data")
+                        if isinstance(dd, dict):
+                            if not status:
+                                status = dd.get("status")
+                            if not vurl:
+                                vurl = dd.get("video_url") or dd.get("url")
                     if status in ("completed", "success", "succeeded"):
-                        video_url = d2.get("video_url") or d2.get("url") or d2.get("data", {}).get("video_url") or d2.get("data", {}).get("url")
-                        if video_url:
+                        if vurl:
+                            video_url = vurl
                             break
                     if status in ("failed", "error"):
                         await wait.edit_text("❌ Video yasalmadi! Boshqa prompt yoz!")
@@ -279,7 +292,6 @@ async def make_video(message: Message, state: FSMContext):
             if not video_url:
                 await wait.edit_text("⏳ Video hali tayyor emas! 1 minutdan keyin yana urun!")
                 return
-            # 3. Videoni yuborish
             async with session.get(video_url, timeout=aiohttp.ClientTimeout(total=60)) as r3:
                 vdata = await r3.read()
                 video = BufferedInputFile(vdata, filename="video.mp4")
@@ -287,7 +299,6 @@ async def make_video(message: Message, state: FSMContext):
                 await wait.delete()
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
-@router.message(GenStates.waiting_video_prompt)
 
 # --- SAVOL ---
 @router.message(F.text == "💬 Savol Berish")
