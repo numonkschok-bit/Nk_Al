@@ -261,29 +261,41 @@ async def ask_video(message: Message, state: FSMContext):
 async def make_video(message: Message, state: FSMContext):
     prompt = message.text.strip()
     await state.clear()
-    wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳\n\nAgnes - 720P sifatda yasaydi!")
+    wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳")
     try:
-        if not AGNES_API_KEY:
-            await wait.edit_text("❌ AGNES_API_KEY qo'yilmagan! Render ga qo'sh!")
-            return
         headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
+        video_id = None
+        video_model = None
         async with aiohttp.ClientSession() as session:
-            async with session.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json={"model": "agnes-video-2.5-flash", "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                data = await resp.json()
-                print("AGNES VIDEO CREATE:", data, flush=True)
-                video_id = None
-                if isinstance(data, dict):
-                    video_id = data.get("video_id") or data.get("id") or data.get("task_id")
-                    d = data.get("data")
-                    if not video_id and isinstance(d, dict):
-                        video_id = d.get("video_id") or d.get("id")
-                if not video_id:
-                    await wait.edit_text(f"❌ Xato: {str(data)[:500]}")
-                    return
+            # 2 ta modelni navbat bilan urunamiz!
+            for model in ["agnes-video-2.5-flash", "agnes-video-v2.0"]:
+                for urunish in range(3):
+                    async with session.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json={"model": model, "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                        data = await resp.json()
+                        print(f"VIDEO {model}:", data, flush=True)
+                        if isinstance(data, dict):
+                            if data.get("code") == "video_queue_full":
+                                await wait.edit_text(f"⏳ {model} da navbat to'la... boshqa modelni urunaman...")
+                                await asyncio.sleep(20)
+                                continue
+                            video_id = data.get("video_id") or data.get("id") or data.get("task_id")
+                            d = data.get("data")
+                            if not video_id and isinstance(d, dict):
+                                video_id = d.get("video_id") or d.get("id")
+                            if video_id:
+                                video_model = model
+                                break
+                    if video_id:
+                        break
+                if video_id:
+                    break
+            if not video_id:
+                await wait.edit_text("⏳ Ikkala modelda ham navbat to'la! 10 minutdan keyin yana urun!")
+                return
             video_url = None
             for i in range(30):
                 await asyncio.sleep(5)
-                async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name=agnes-video-2.5-flash", headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
+                async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name={video_model}", headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
                     d2 = await r2.json()
                     status = None
                     vurl = None
@@ -308,8 +320,7 @@ async def make_video(message: Message, state: FSMContext):
                 return
             async with session.get(video_url, timeout=aiohttp.ClientTimeout(total=60)) as r3:
                 vdata = await r3.read()
-                video = BufferedInputFile(vdata, filename="video.mp4")
-                await message.answer_video(video, caption=f"🎬 <b>Tayyor! (Agnes 720P)</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                await message.answer_video(BufferedInputFile(vdata, filename="video.mp4"), caption=f"🎬 <b>Tayyor! ({video_model})</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
                 await wait.delete()
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
