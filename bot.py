@@ -249,18 +249,48 @@ async def ask_video(message: Message, state: FSMContext):
 async def make_video(message: Message, state: FSMContext):
     prompt = message.text.strip()
     await state.clear()
-    wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳")
+    wait = await message.answer("🎬 Video yasyapman... 1-2 minut kut... ⏳\n\nAgnes - 720P sifatda yasaydi!")
     try:
-        encoded = urllib.parse.quote(prompt)
-        url = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true"
+        KEY = os.getenv("AGNES_API_KEY", "")
+        headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
         async with aiohttp.ClientSession() as session:
-            async with session.get(url) as resp:
-                data = await resp.read()
-        photo = BufferedInputFile(data, filename="video_preview.jpg")
-        await message.answer_photo(photo, caption=f"🎬 <b>Video oldidan rasm tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
-        await wait.delete()
+            # 1. Video so'rash
+            async with session.post("https://apihub.agnes-ai.com/v1/videos",
+                headers=headers,
+                json={"model": "agnes-video-2.5-flash", "prompt": prompt, "size": "720P"},
+                timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                data = await resp.json()
+                video_id = data.get("id") or data.get("video_id") or data.get("data", {}).get("id")
+                if not video_id:
+                    await wait.edit_text(f"❌ Xato: {str(data)[:500]}")
+                    return
+            # 2. Tayyor bo'lguncha kutish
+            video_url = None
+            for i in range(30):
+                await asyncio.sleep(5)
+                async with session.get(f"https://apihub.agnes-ai.com/v1/agnesapi?video_id={video_id}&model_name=agnes-video-2.5-flash",
+                    headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as r2:
+                    d2 = await r2.json()
+                    status = d2.get("status") or d2.get("data", {}).get("status")
+                    if status in ("completed", "success", "succeeded"):
+                        video_url = d2.get("video_url") or d2.get("url") or d2.get("data", {}).get("video_url") or d2.get("data", {}).get("url")
+                        if video_url:
+                            break
+                    if status in ("failed", "error"):
+                        await wait.edit_text("❌ Video yasalmadi! Boshqa prompt yoz!")
+                        return
+            if not video_url:
+                await wait.edit_text("⏳ Video hali tayyor emas! 1 minutdan keyin yana urun!")
+                return
+            # 3. Videoni yuborish
+            async with session.get(video_url, timeout=aiohttp.ClientTimeout(total=60)) as r3:
+                vdata = await r3.read()
+                video = BufferedInputFile(vdata, filename="video.mp4")
+                await message.answer_video(video, caption=f"🎬 <b>Tayyor! (Agnes 720P)</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                await wait.delete()
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
+@router.message(GenStates.waiting_video_prompt)
 
 # --- SAVOL ---
 @router.message(F.text == "💬 Savol Berish")
