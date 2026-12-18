@@ -4,6 +4,7 @@ import os
 import sqlite3
 import json
 import urllib.parse
+import base64
 import aiohttp
 from aiohttp import web
 
@@ -68,7 +69,6 @@ dp.include_router(router)
 class GenStates(StatesGroup):
     waiting_image_prompt = State()
     waiting_video_prompt = State()
-    waiting_question = State()
 
 class AdminStates(StatesGroup):
     broadcast_text = State()
@@ -79,7 +79,7 @@ class AdminStates(StatesGroup):
 def main_menu(is_admin=False):
     rows = [
         [KeyboardButton(text="🖼️ Rasm Yasash"), KeyboardButton(text="🎬 Video Yasash")],
-        [KeyboardButton(text="💬 Savol Berish"), KeyboardButton(text="ℹ️ Yordam")]
+        [KeyboardButton(text="ℹ️ Yordam")]
     ]
     if is_admin:
         rows.append([KeyboardButton(text="🛠 Admin panel")])
@@ -176,7 +176,7 @@ async def cmd_start(message: Message, state: FSMContext):
     ensure_user(user_id, message.from_user.username, message.from_user.full_name)
     if not await check_sub_or_show(message):
         return
-    await message.answer(f"<b>Salom, {message.from_user.full_name}! 👋</b>\n\n🖼️ <b>Rasm Yasash</b> - yozganingga qarab rasm yasayman\n🎬 <b>Video Yasash</b> - 5 sekundlik video\n💬 <b>Savol Berish</b> - Gemini bilan javob beraman\n\nQaysisini tanlaysan?", parse_mode="HTML", reply_markup=main_menu(user_id in ADMIN_IDS))
+    await message.answer(f"<b>Salom, {message.from_user.full_name}! 👋</b>\n\n🖼️ <b>Rasm Yasash</b> - rasm yasayman\n🎬 <b>Video Yasash</b> - 5 sekundlik video\n💬 <b>Xoxlagan narsangni yoz</b> - men javob beraman!\n\nQaysisini tanlaysan?", parse_mode="HTML", reply_markup=main_menu(user_id in ADMIN_IDS))
 
 @router.callback_query(F.data == "check_sub")
 async def check_sub(call: CallbackQuery, state: FSMContext):
@@ -187,7 +187,7 @@ async def check_sub(call: CallbackQuery, state: FSMContext):
 
 @router.message(F.text == "ℹ️ Yordam")
 async def help_cmd(message: Message):
-    await message.answer("🖼️ <b>Rasm</b> -> Masalan: <i>Mushuk astronavt</i>\n\n🎬 <b>Video</b> -> Masalan: <i>Mushuk raqsga tushyapti</i>\n\n💬 <b>Savol</b> -> Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
+    await message.answer("🖼️ <b>Rasm</b> -> Rasm Yasash ni bos -> <i>Mushuk astronavt</i>\n\n🎬 <b>Video</b> -> Video Yasash ni bos -> <i>Mushuk raqsga tushyapti</i>\n\n💬 <b>Savol</b> -> To'g'ridan-to'g'ri yoz! Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
 
 # --- RASM ---
 @router.message(F.text == "🖼️ Rasm Yasash")
@@ -203,23 +203,30 @@ async def make_image(message: Message, state: FSMContext):
     await state.clear()
     wait = await message.answer("🎨 Rasm yasyapman... ⏳")
     try:
-        # 1-URUNISH: AGNES
         try:
             headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
             async with aiohttp.ClientSession() as session:
-                async with session.post("https://apihub.agnes-ai.com/v1/images/generations", headers=headers, json={"model": "cogview-3-flash", "prompt": prompt, "size": "1024x1024"}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with session.post("https://apihub.agnes-ai.com/v1/images/generations", headers=headers, json={"model": "agnes-image-2.5-flash", "prompt": prompt, "size": "1K", "ratio": "1:1"}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     print("AGNES IMG STATUS:", resp.status, flush=True)
                     data = await resp.json()
                     print("AGNES IMG:", data, flush=True)
                     img_url = None
+                    img_b64 = None
                     if isinstance(data, dict):
                         d = data.get("data")
                         if isinstance(d, list) and len(d) > 0:
                             img_url = d[0].get("url")
+                            img_b64 = d[0].get("b64_json")
                         elif isinstance(d, dict):
                             img_url = d.get("url")
+                            img_b64 = d.get("b64_json")
                         if not img_url:
                             img_url = data.get("url")
+                    if img_b64:
+                        img_data = base64.b64decode(img_b64)
+                        await message.answer_photo(BufferedInputFile(img_data, filename="image.jpg"), caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                        await wait.delete()
+                        return
                     if img_url:
                         async with session.get(img_url, timeout=aiohttp.ClientTimeout(total=30)) as r2:
                             img_data = await r2.read()
@@ -228,15 +235,12 @@ async def make_image(message: Message, state: FSMContext):
                             return
         except Exception as e:
             print("AGNES IMG FAIL:", e, flush=True)
-        # 2-URUNISH: POLLINATIONS
         encoded = urllib.parse.quote(prompt)
         url2 = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true"
         async with aiohttp.ClientSession() as session:
             async with session.get(url2, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                print("POLL STATUS:", resp.status, flush=True)
                 if resp.status == 200:
                     data2 = await resp.read()
-                    print("POLL LEN:", len(data2), flush=True)
                     if len(data2) > 10000:
                         await message.answer_photo(BufferedInputFile(data2, filename="image.jpg"), caption=f"🖼️ <b>Tayyor! (Pollinations)</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
                         await wait.delete()
@@ -310,18 +314,21 @@ async def make_video(message: Message, state: FSMContext):
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
 
-# --- SAVOL ---
-@router.message(F.text == "💬 Savol Berish")
-async def ask_question(message: Message, state: FSMContext):
+# --- SAVOL - HAMMA YOZGAN NARSA SAVOL! ---
+# Bu handler eng oxirida turishi kerak!
+@router.message(F.text)
+async def answer_any_text(message: Message, state: FSMContext):
+    # Knopkalarni savol deb o'ylamasin!
+    if message.text in ["🖼️ Rasm Yasash", "🎬 Video Yasash", "ℹ️ Yordam", "🛠 Admin panel"]:
+        return
+    # Admin state da bo'lsa - tegma!
+    current = await state.get_state()
+    if current is not None:
+        return
     if is_banned(message.from_user.id): return
     if not await check_sub_or_show(message): return
-    await state.set_state(GenStates.waiting_question)
-    await message.answer("💬 Savolingni yozib yubor:\n\nMasalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
-
-@router.message(GenStates.waiting_question)
-async def answer_question(message: Message, state: FSMContext):
+    ensure_user(message.from_user.id, message.from_user.username, message.from_user.full_name)
     question = message.text.strip()
-    await state.clear()
     wait = await message.answer("🤔 O'ylayapman... ⏳")
     answer = await ask_gemini(question)
     await wait.edit_text(f"💬 <b>Savol:</b> {question}\n\n✅ <b>Javob:</b>\n{answer}", parse_mode="HTML")
