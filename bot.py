@@ -20,7 +20,6 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 AGNES_API_KEY = os.getenv("AGNES_API_KEY", "")
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip().isdigit()}
 
-# --- BAZA ---
 conn = sqlite3.connect("ai_bot.db", check_same_thread=False)
 cursor = conn.cursor()
 cursor.execute("""CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, banned INTEGER DEFAULT 0)""")
@@ -112,7 +111,6 @@ def admin_text():
     text += f"\n👥 Userlar: {total}\n⛔ Ban: {banned}"
     return text
 
-# --- OBUNA TEKSHIRISH ---
 async def is_subscribed(user_id: int):
     if get_setting("force_sub") == "0":
         return True
@@ -151,7 +149,6 @@ async def check_sub_or_show(message: Message):
     await message.answer(f"⛔ <b>Botdan foydalanish uchun {len(not_sub)} ta kanalga obuna bo'ling!</b>\n\n1. Hammasiga obuna bo'ling\n2. ✅ Tekshirish ni bosing", parse_mode="HTML", reply_markup=kb)
     return False
 
-# --- GEMINI ---
 async def ask_gemini(question: str):
     if not GEMINI_API_KEY:
         return "❌ GEMINI_API_KEY qo'yilmagan!"
@@ -169,7 +166,6 @@ async def ask_gemini(question: str):
             except:
                 return "❌ Javob olinmadi, qayta urunib ko'r!"
 
-# --- START ---
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
@@ -193,7 +189,7 @@ async def check_sub(call: CallbackQuery, state: FSMContext):
 async def help_cmd(message: Message):
     await message.answer("🖼️ <b>Rasm</b> -> Masalan: <i>Mushuk astronavt</i>\n\n🎬 <b>Video</b> -> Masalan: <i>Mushuk raqsga tushyapti</i>\n\n💬 <b>Savol</b> -> Masalan: <i>O'zbekiston poytaxti qayer?</i>", parse_mode="HTML")
 
-# --- RASM (AGNES) ---
+# --- RASM ---
 @router.message(F.text == "🖼️ Rasm Yasash")
 async def ask_image(message: Message, state: FSMContext):
     if is_banned(message.from_user.id): return
@@ -207,35 +203,49 @@ async def make_image(message: Message, state: FSMContext):
     await state.clear()
     wait = await message.answer("🎨 Rasm yasyapman... ⏳")
     try:
-        if not AGNES_API_KEY:
-            await wait.edit_text("❌ AGNES_API_KEY qo'yilmagan! Render ga qo'sh!")
-            return
-        headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
+        # 1-URUNISH: AGNES
+        try:
+            headers = {"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"}
+            async with aiohttp.ClientSession() as session:
+                async with session.post("https://apihub.agnes-ai.com/v1/images/generations", headers=headers, json={"model": "cogview-3-flash", "prompt": prompt, "size": "1024x1024"}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    print("AGNES IMG STATUS:", resp.status, flush=True)
+                    data = await resp.json()
+                    print("AGNES IMG:", data, flush=True)
+                    img_url = None
+                    if isinstance(data, dict):
+                        d = data.get("data")
+                        if isinstance(d, list) and len(d) > 0:
+                            img_url = d[0].get("url")
+                        elif isinstance(d, dict):
+                            img_url = d.get("url")
+                        if not img_url:
+                            img_url = data.get("url")
+                    if img_url:
+                        async with session.get(img_url, timeout=aiohttp.ClientTimeout(total=30)) as r2:
+                            img_data = await r2.read()
+                            await message.answer_photo(BufferedInputFile(img_data, filename="image.jpg"), caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                            await wait.delete()
+                            return
+        except Exception as e:
+            print("AGNES IMG FAIL:", e, flush=True)
+        # 2-URUNISH: POLLINATIONS
+        encoded = urllib.parse.quote(prompt)
+        url2 = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&seed=42&nologo=true"
         async with aiohttp.ClientSession() as session:
-            async with session.post("https://apihub.agnes-ai.com/v1/images/generations", headers=headers, json={"model": "cogview-3-flash", "prompt": prompt, "size": "1024x1024"}, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                data = await resp.json()
-                print("AGNES IMG:", data)
-                img_url = None
-                if isinstance(data, dict):
-                    d = data.get("data")
-                    if isinstance(d, list) and len(d) > 0:
-                        img_url = d[0].get("url")
-                    elif isinstance(d, dict):
-                        img_url = d.get("url")
-                    if not img_url:
-                        img_url = data.get("url")
-                if not img_url:
-                    await wait.edit_text("❌ Rasm kelmadi! Qayta urunib ko'r!")
-                    return
-            async with session.get(img_url, timeout=aiohttp.ClientTimeout(total=60)) as r2:
-                img_data = await r2.read()
-                photo = BufferedInputFile(img_data, filename="image.jpg")
-                await message.answer_photo(photo, caption=f"🖼️ <b>Tayyor!</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
-                await wait.delete()
+            async with session.get(url2, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                print("POLL STATUS:", resp.status, flush=True)
+                if resp.status == 200:
+                    data2 = await resp.read()
+                    print("POLL LEN:", len(data2), flush=True)
+                    if len(data2) > 10000:
+                        await message.answer_photo(BufferedInputFile(data2, filename="image.jpg"), caption=f"🖼️ <b>Tayyor! (Pollinations)</b>\n\nPrompt: <i>{prompt}</i>", parse_mode="HTML")
+                        await wait.delete()
+                        return
+        await wait.edit_text("❌ Rasm kelmadi! 1 minutdan keyin yana urun!")
     except Exception as e:
         await wait.edit_text(f"❌ Xato: {e}")
 
-# --- VIDEO (AGNES) ---
+# --- VIDEO ---
 @router.message(F.text == "🎬 Video Yasash")
 async def ask_video(message: Message, state: FSMContext):
     if is_banned(message.from_user.id): return
@@ -256,7 +266,7 @@ async def make_video(message: Message, state: FSMContext):
         async with aiohttp.ClientSession() as session:
             async with session.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json={"model": "agnes-video-2.5-flash", "prompt": prompt, "mode": "text", "size": "720P", "seconds": "5", "aspect_ratio": "16:9", "n": 1}, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 data = await resp.json()
-                print("AGNES VIDEO CREATE:", data)
+                print("AGNES VIDEO CREATE:", data, flush=True)
                 video_id = None
                 if isinstance(data, dict):
                     video_id = data.get("video_id") or data.get("id") or data.get("task_id")
@@ -316,7 +326,7 @@ async def answer_question(message: Message, state: FSMContext):
     answer = await ask_gemini(question)
     await wait.edit_text(f"💬 <b>Savol:</b> {question}\n\n✅ <b>Javob:</b>\n{answer}", parse_mode="HTML")
 
-# --- ADMIN PANEL ---
+# --- ADMIN ---
 @router.message(F.text == "🛠 Admin panel")
 async def admin_panel(message: Message):
     if message.from_user.id not in ADMIN_IDS: return
